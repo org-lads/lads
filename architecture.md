@@ -76,7 +76,7 @@ The core does only six things, and every module goes through it to do them. It m
 | Service | Role | Proposed choice |
 | --- | --- | --- |
 | Identity and SSO | OIDC and SAML login, SCIM provisioning, service accounts for agents | Native OIDC + SAML via Dex or Keycloak as an option |
-| Authorization | RBAC per organization, project and module; fine-grained policies (who can run which agent on which repository) | RBAC model + policy engine (OPA/Cedar) |
+| Authorization | RBAC per organization, project and module: roles grant permissions (who can validate a spec, launch a run, administer a project) | Native RBAC in the core |
 | Audit | Append-only log of every mutation and every agent action (tool called, file modified, command), with the human identity that triggered it | Hash-chained table + SIEM export (OTLP, syslog, S3) |
 | Event bus | All modules communicate through typed events (`ticket.ready`, `run.finished`, `pr.merged`) | Locally: in-process; on K8s: NATS JetStream |
 | Run engine | Lifecycle of each run and rules no module can bypass (see below); durable execution: crash recovery, timeouts, retries, human approvals | Temporal or Restate; Postgres table for the MVP |
@@ -176,7 +176,7 @@ A module = a declarative manifest + code implementing one or more core interface
 id: acme/tracker-jira
 version: 1.2.0
 core: ">=1.0 <2.0"
-runtime: grpc            # in-process | grpc | wasm
+runtime: grpc            # in-process | grpc
 implements:
   - TrackerProvider@v1
 permissions:
@@ -189,11 +189,10 @@ ui:
 migrations: ./migrations/
 ```
 
-Three execution modes, from most integrated to most isolated:
+Two execution modes, from most integrated to most isolated:
 
 1. **In-process (TypeScript)**: reserved for built-in modules, packages loaded by the core at startup.
 2. **Separate gRPC process**: the default mode for third-party modules, in any language. The core embeds a module host inspired by go-plugin (HashiCorp): it launches the process, negotiates the interface version and monitors its health. On K8s, each module becomes a Deployment declared in the Helm chart.
-3. **WebAssembly (Extism)**: for small untrusted extensions (rules, transformations, hooks), in a sandbox without network access.
 
 Proposed extension points:
 
@@ -288,13 +287,11 @@ The core's workload is mostly network waiting (API, forges, LLMs), which suits N
 | Contracts | Zod for the API and frontmatter, protobuf for module interfaces | OpenAPI generated from Zod schemas |
 | Module host | gRPC (Connect-RPC) + in-house host inspired by go-plugin | Launch, handshake, interface version, health |
 | Module SDKs | TypeScript, Python, Go | Generated from the interfaces' protobuf files; only the TypeScript SDK supports in-process mode |
-| WASM extensions | Extism (JS SDK) | Network-less sandbox for untrusted extensions |
 | Kubernetes | `@kubernetes/client-node` | Sandbox pods created directly by workers, no operator |
 | Database | Postgres (SQLite locally) | Migrations with Atlas, queries with Kysely or Drizzle |
 | Durable workflows | Temporal or Restate | First-class TypeScript SDK; crash recovery, long human approvals |
 | Bus | NATS JetStream (nats.js client) | Lightweight; locally, in-memory in-process bus |
 | Authentication | Native OIDC (openid-client), SAML via Dex | Dex is Apache 2.0, MIT-compatible |
-| Policies | Cedar (WASM package) or OPA (sidecar) | Access rules versioned as code |
 | Observability | OpenTelemetry (JS SDK) | Export to Prometheus, Grafana, Langfuse |
 
 License caveat: every dependency must be MIT-compatible (MIT, Apache 2.0, BSD). AGPL, SSPL or BSL components (Coder, Redis 7.4 and later, Terraform) must be excluded from the core; Temporal Server, NATS and Dex are compatible. An automated CI check (license-checker) enforces this from the first commit.
